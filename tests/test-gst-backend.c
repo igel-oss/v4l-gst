@@ -3291,6 +3291,51 @@ ioctl_on_backend(struct v4l_gst *priv, unsigned long int cmd, void *arg)
 	return libv4l2_plugin.ioctl(priv, -1, cmd, arg);
 }
 
+void
+test_dqbuf_cap_single_buffer_before_eos_eagain(void)
+{
+	struct v4l2_requestbuffers req = {
+		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE,
+		.memory = V4L2_MEMORY_MMAP,
+		.count = 8,
+	};
+	struct v4l2_plane planes[VIDEO_MAX_PLANES] = { 0, };
+	struct v4l2_buffer buf = {
+		.type = req.type,
+		.memory = req.memory,
+		.m.planes = planes,
+		.length = 2,
+	};
+	gsize stream_len = 0;
+	guint8 *stream;
+	int ret, saved_errno;
+
+	if (!h264dec_pipeline_available())
+		cut_pend("h264parse, avdec_h264 or videoconvert is not available");
+	stream = generate_h264_sample(100, 320, 240, &stream_len);
+	cut_assert_not_null(stream);
+	start_h264dec_stream(stream, stream_len);
+	g_free(stream);
+
+	cut_assert_equal_int(0, v4l_gst_ioctl(VIDIOC_REQBUFS, &req));
+	cut_assert(req.count >= 2);
+	cut_assert_equal_int(0, v4l_gst_ioctl(VIDIOC_QBUF, &buf));
+
+	backend->is_non_blocking = TRUE;
+	errno = 0;
+	ret = v4l_gst_ioctl(VIDIOC_DQBUF, &buf);
+	saved_errno = errno;
+	cut_assert_equal_int(-1, ret);
+	cut_assert_equal_int(EAGAIN, saved_errno);
+
+	/* A second queued frame makes the held frame available. */
+	buf.index = 1;
+	cut_assert_equal_int(0, v4l_gst_ioctl(VIDIOC_QBUF, &buf));
+	buf.index = 0;
+	cut_assert_equal_int(0, v4l_gst_ioctl(VIDIOC_DQBUF, &buf));
+	cut_assert_equal_uint(0, buf.index);
+}
+
 /*
  * A backend opened on an O_NONBLOCK fd must be detected as non-blocking by
  * init() (via fcntl) and a VIDIOC_DQBUF on OUTPUT with no buffer the driver

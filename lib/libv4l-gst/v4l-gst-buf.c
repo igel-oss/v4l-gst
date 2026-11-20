@@ -526,8 +526,10 @@ dequeue_cap_buffer(struct v4l_gst *priv)
 	   forever; always dequeue it instead. */
 	if (priv->cap.kind != V4L_GST_MEDIA_KIND_CODEC) {
 		len = g_queue_get_length(queue);
-		if (priv->eos_state != EOS_GOT && len == 1)
+		if (priv->eos_state != EOS_GOT && len == 1) {
+			errno = EAGAIN;
 			goto unlock;
+		}
 	}
 
 	if (priv->is_non_blocking)
