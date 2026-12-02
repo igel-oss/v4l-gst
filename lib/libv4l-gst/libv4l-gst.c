@@ -1,5 +1,6 @@
 /*
  * Copyright (C) 2015 Renesas Electronics Corporation
+ * Copyright (C) 2024-2025 ClearCode Inc.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU Lesser General Public License as published by
@@ -16,19 +17,14 @@
  * Foundation, Inc., 51 Franklin Street, Suite 500, Boston, MA  02110-1335  USA
  */
 
-#include <stdlib.h>
-#include <unistd.h>
-#include <fcntl.h>
+#include "config.h"
+
+#include <errno.h>
 #include <sys/mman.h>
-#include <sys/eventfd.h>
-#include <sys/types.h>
-#include <sys/stat.h>
+#include <libv4l-plugin.h>
 
-#include "libv4l-plugin.h"
-
-#include "libv4l-gst.h"
-#include "gst-backend.h"
-#include "evfd-ctrl.h"
+#include "v4l-gst.h"
+#include "v4l-gst-internal.h"
 #include "debug.h"
 
 #if HAVE_VISIBILITY
@@ -39,129 +35,119 @@
 
 static void *plugin_init(int fd)
 {
-	struct v4l_gst_priv *priv;
-	struct stat buf;
-	int flags;
-	int ret;
+#ifdef ENABLE_VIDIOC_DEBUG
+	char *vidioc_features = getenv(ENV_DISABLE_VIDIOC_FEATURES);
 
-	/* Reject character device */
-	fstat(fd, &buf);
-	if (S_ISCHR(buf.st_mode))
-		return NULL;
-
-	DBG_LOG("start plugin_init\n");
-
-	priv = calloc(1, sizeof(*priv));
-	if (!priv) {
-		perror("Couldn't allocate memory for plugin");
-		return NULL;
+	if (vidioc_features) {
+		DBG_LOG("DISABLE_VIDIOC_FEATURES: %s\n", vidioc_features);
 	}
-
-	flags = fcntl(fd, F_GETFL);
-	priv->is_non_blocking = (flags & O_NONBLOCK) ? true : false;
-	DBG_LOG("non-blocking : %s\n", (priv->is_non_blocking) ? "on" : "off");
-
-	/*For handling event state */
-	priv->event_state = new_event_state();
-	if (!priv->event_state)
-		goto free_priv;
-
-	if (dup2(event_state_fd(priv->event_state), fd) < 0) {
-		fprintf(stderr, "dup2 failed\n");
-		goto free_event;
-	}
-
-	priv->plugin_fd = fd;
-
-	ret = gst_backend_init(priv);
-	if (ret < 0)
-		goto free_event;
-
-	DBG_LOG("plugin_init finished\n");
-
-	return priv;
-free_event:
-	delete_event_state(priv->event_state);
-
-free_priv:
-	free(priv);
-
-	return NULL;
+	fprintf(stderr, "DISABLE_VIDIOC_FEATURES: %s\n", vidioc_features);
+#endif
+	return v4l_gst_init(fd);
 }
 
 static void plugin_close(void *dev_ops_priv)
 {
-	struct v4l_gst_priv *priv = dev_ops_priv;
+	struct v4l_gst *priv = dev_ops_priv;
 
 	if (!priv)
 		return;
 
-	gst_backend_deinit(priv);
-
-	delete_event_state(priv->event_state);
-
-	free(dev_ops_priv);
+	v4l_gst_deinit(priv);
 }
 
 static int plugin_ioctl(void *dev_ops_priv, int fd,
 			unsigned long int cmd, void *arg)
 {
-	struct v4l_gst_priv *priv = dev_ops_priv;
+	struct v4l_gst *priv = dev_ops_priv;
 	int ret = -1;
 
 	(void)fd; /* unused */
 
+	if (!v4l_gst_core_enter_operation(priv))
+		goto out;
+
 	switch (cmd) {
 	case VIDIOC_QUERYCAP:
-		ret = querycap_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_querycap(priv, arg);
 		break;
 	case VIDIOC_S_FMT:
-		ret = set_fmt_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_set_fmt(priv, arg);
 		break;
 	case VIDIOC_G_FMT:
-		ret = get_fmt_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_get_fmt(priv, arg);
 		break;
 	case VIDIOC_ENUM_FMT:
-		ret = enum_fmt_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_enum_fmt(priv, arg);
 		break;
 	case VIDIOC_G_CTRL:
-		ret = get_ctrl_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_get_ctrl(priv, arg);
+		break;
+	case VIDIOC_G_EXT_CTRLS:
+		ret = v4l_gst_ioctl_get_ext_ctrl(priv, arg);
 		break;
 	case VIDIOC_QBUF:
-		ret = qbuf_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_qbuf(priv, arg);
 		break;
 	case VIDIOC_DQBUF:
-		ret = dqbuf_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_dqbuf(priv, arg);
 		break;
 	case VIDIOC_QUERYBUF:
-		ret = querybuf_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_querybuf(priv, arg);
 		break;
 	case VIDIOC_REQBUFS:
-		ret = reqbuf_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_reqbuf(priv, arg);
 		break;
 	case VIDIOC_STREAMON:
-		ret = streamon_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_streamon(priv, arg);
 		break;
 	case VIDIOC_STREAMOFF:
-		ret = streamoff_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_streamoff(priv, arg);
 		break;
 	case VIDIOC_SUBSCRIBE_EVENT:
-		ret = subscribe_event_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_subscribe_event(priv, arg);
 		break;
 	case VIDIOC_DQEVENT:
-		ret = dqevent_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_dqevent(priv, arg);
 		break;
 	case VIDIOC_EXPBUF:
-		ret = expbuf_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_expbuf(priv, arg);
 		break;
 	case VIDIOC_ENUM_FRAMESIZES :
-		ret = enum_framesizes_ioctl(priv, arg);
+		ret = v4l_gst_ioctl_enum_framesizes(priv, arg);
+		break;
+	case VIDIOC_G_SELECTION :
+		ret = v4l_gst_ioctl_g_selection(priv, arg);
+		break;
+	case VIDIOC_QUERYCTRL:
+		ret = v4l_gst_ioctl_queryctrl(priv, arg);
+		break;
+	case VIDIOC_QUERYMENU:
+		ret = v4l_gst_ioctl_querymenu(priv, arg);
+		break;
+	case VIDIOC_G_CROP:
+		ret = v4l_gst_ioctl_g_crop(priv, arg);
+		break;
+	case VIDIOC_TRY_FMT:
+		ret = v4l_gst_ioctl_try_fmt(priv, arg);
+		break;
+	case VIDIOC_UNSUBSCRIBE_EVENT:
+		ret = v4l_gst_ioctl_unsubscribe_event(priv, arg);
+		break;
+	case VIDIOC_DECODER_CMD:
+		ret = v4l_gst_ioctl_decoder_cmd(priv, arg);
+		break;
+	case VIDIOC_TRY_DECODER_CMD:
+		ret = v4l_gst_ioctl_try_decoder_cmd(priv, arg);
 		break;
 	default:
-		perror("unknown ioctl");
+		DBG_LOG("unknown ioctl: %lu\n", cmd);
 		errno = ENOTTY;
 		break;
 	}
+
+out:
+	v4l_gst_core_leave_operation(priv);
 
 	return ret;
 }
@@ -170,8 +156,20 @@ static void *
 plugin_mmap(void *dev_ops_priv, void *start, size_t length, int prot,
 	    int flags, int fd, int64_t offset)
 {
-	return gst_backend_mmap(dev_ops_priv, start, length, prot, flags, fd,
-				offset);
+	struct v4l_gst *priv = dev_ops_priv;
+	void *ret;
+
+	if (!v4l_gst_core_enter_operation(priv)) {
+		ret = MAP_FAILED;
+		goto out;
+	}
+
+	ret = v4l_gst_mmap(priv, start, length, prot, flags, fd, offset);
+
+out:
+	v4l_gst_core_leave_operation(priv);
+
+	return ret;
 }
 
 PLUGIN_PUBLIC const struct libv4l_dev_ops libv4l2_plugin = {
